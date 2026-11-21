@@ -90,6 +90,52 @@ describe("POST /api/assignments/[id]/answers", () => {
     expect(data.questions[0].options[0].isCorrect).toBe(true);
   });
 
+  test("🆕 أسئلة بس + مقالي: النص بيتخزن والدرجة النهائية بتستنى المدرّس (مش graded ومفيش إشعار)", async () => {
+    const e1 = new mongoose.Types.ObjectId();
+    mockAssignmentFindById.mockReturnValue(
+      lean(
+        makeAssignment({
+          questions: [
+            ...makeAssignment().questions,
+            { _id: e1, type: "essay", text: "اشرح", points: 4, options: [] },
+          ],
+        })
+      )
+    );
+    const res = await call({
+      answers: [
+        { question: q1.toString(), selectedOptionIndex: 0 },
+        { question: e1.toString(), textAnswer: "إجابتي المقالية" },
+      ],
+    });
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    expect(data.autoGraded).toBe(false);
+    expect(data.pendingReview).toBe(true);
+    expect(data.score).toBeNull();
+    expect(data.status).toBe("submitted");
+    const essayAnswer = data.quiz.answers.find((a) => a.question === e1.toString());
+    expect(essayAnswer).toMatchObject({ textAnswer: "إجابتي المقالية", needsManualGrading: true, pointsEarned: 0 });
+    const update = mockSubmissionUpdate.mock.calls[0][1];
+    expect(update.$set).toMatchObject({ status: "submitted", score: null });
+    expect(mockNotify).not.toHaveBeenCalled();
+  });
+
+  test("🆕 مقالي فاضي في واجب أسئلة بس: مفيش حاجة تستنى المراجعة → بيتصحح تلقائي", async () => {
+    const e1 = new mongoose.Types.ObjectId();
+    mockAssignmentFindById.mockReturnValue(
+      lean(
+        makeAssignment({
+          questions: [{ _id: e1, type: "essay", text: "اشرح", points: 4, options: [] }],
+        })
+      )
+    );
+    const res = await call({ answers: [{ question: e1.toString(), textAnswer: "  " }] });
+    const data = await res.json();
+    expect(data.autoGraded).toBe(true);
+    expect(data.score).toBe(0);
+  });
+
   test("🔒 الفلتر بيطابق بس لو لسه ما حلّش (quiz: null) — عشان محاولة واحدة", async () => {
     await call({ answers: [] });
     expect(mockSubmissionUpdate.mock.calls[0][0]).toEqual({

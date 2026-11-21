@@ -16,14 +16,16 @@ import { useLanguage } from "@/contexts/LanguageContext";
 
 const STRINGS = {
   ar: {
-    section: "أسئلة تفاعلية — تصحيح تلقائي (اختياري)",
-    hint: "اختيار من متعدد أو صح/غلط. الطالب يجيب من المنصة وتظهر له درجته فورًا. إضافي بجانب الواجب الحالي.",
+    section: "أسئلة داخل الواجب (اختياري)",
+    hint: "اختيار من متعدد أو صح/غلط (تصحيح تلقائي)، أو سؤال مقالي يكتب الطالب إجابته نصًا في نفس الصفحة وتصحّحه أنت يدويًا. إضافي بجانب الواجب الحالي.",
     addManual: "إضافة سؤال يدويًا",
     importPdf: "استيراد من ملف PDF",
     formatLink: "مثال على الصيغة المطلوبة",
     empty: "لا توجد أسئلة بعد",
     totalPoints: (n) => `مجموع درجات الأسئلة: ${n}`,
-    types: { multiple_choice: "اختيار من متعدد", true_false: "صح / خطأ" },
+    types: { multiple_choice: "اختيار من متعدد", true_false: "صح / خطأ", essay: "مقالي" },
+    essayHint: "سؤال مقالي: الطالب يكتب إجابته نصًا في نفس الصفحة، وتقوم أنت (أو الموديريتر) بمراجعتها وإعطائها درجة يدويًا.",
+    essayPoints: "الدرجة الكاملة للسؤال",
     typeLabel: "نوع السؤال",
     questionText: "نص السؤال *",
     optionsLabel: "الخيارات — اضغط على الدائرة لتحديد الإجابة الصحيحة",
@@ -76,14 +78,16 @@ const STRINGS = {
     },
   },
   en: {
-    section: "Interactive questions — auto-graded (optional)",
-    hint: "Multiple choice or true/false. Students answer on the platform and see their score instantly. Added on top of the current assignment.",
+    section: "Assignment questions (optional)",
+    hint: "Multiple choice or true/false (auto-graded), or an essay question the student answers in text on the same page and you grade manually. Added on top of the current assignment.",
     addManual: "Add question manually",
     importPdf: "Import from PDF file",
     formatLink: "Format example",
     empty: "No questions yet",
     totalPoints: (n) => `Total question points: ${n}`,
-    types: { multiple_choice: "Multiple choice", true_false: "True / False" },
+    types: { multiple_choice: "Multiple choice", true_false: "True / False", essay: "Essay" },
+    essayHint: "Essay question: the student writes a text answer on the same page, and you (or a moderator) review it and give a grade manually.",
+    essayPoints: "Full points for this question",
     typeLabel: "Question type",
     questionText: "Question text *",
     optionsLabel: "Options — click the circle to mark the correct answer",
@@ -172,7 +176,7 @@ export function toQuestionsPayload(questions) {
     type: q.type,
     text: q.text.trim(),
     points: Number(q.points) || 1,
-    options: q.options.map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect })),
+    options: q.type === "essay" ? [] : q.options.map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect })),
   }));
 }
 
@@ -185,6 +189,7 @@ function QuestionEditor({ initial, t, onSave, onCancel }) {
 
   function changeType(next) {
     setType(next);
+    if (next === "essay") return; // مفيش خيارات للمقالي
     if (next === "true_false") setOptions(defaultOptions("true_false", t));
     else if (options.length < 2 || options.some((o) => !o.text) || type === "true_false") {
       setOptions(defaultOptions("multiple_choice", t));
@@ -198,15 +203,17 @@ function QuestionEditor({ initial, t, onSave, onCancel }) {
   function save() {
     setError("");
     if (!text.trim()) return setError(t.textRequired);
-    if (options.some((o) => !o.text.trim())) return setError(t.optionsNeedText);
-    if (options.filter((o) => o.isCorrect).length !== 1) return setError(t.needCorrect);
+    if (type !== "essay") {
+      if (options.some((o) => !o.text.trim())) return setError(t.optionsNeedText);
+      if (options.filter((o) => o.isCorrect).length !== 1) return setError(t.needCorrect);
+    }
     onSave({
       key: initial?.key || newKey(),
       id: initial?.id || null,
       type,
       text: text.trim(),
       points: Number(points) > 0 ? Number(points) : 1,
-      options: options.map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect })),
+      options: type === "essay" ? [] : options.map((o) => ({ text: o.text.trim(), isCorrect: o.isCorrect })),
     });
   }
 
@@ -242,6 +249,9 @@ function QuestionEditor({ initial, t, onSave, onCancel }) {
         />
       </div>
 
+      {type === "essay" ? (
+        <p className="text-xs text-[#002E74] bg-[#EBEFF6] rounded-lg px-3 py-2.5">{t.essayHint}</p>
+      ) : (
       <div>
         <div className="flex items-center justify-between mb-1">
           <label className="block text-xs font-semibold text-gray-700">{t.optionsLabel}</label>
@@ -291,10 +301,11 @@ function QuestionEditor({ initial, t, onSave, onCancel }) {
           ))}
         </div>
       </div>
+      )}
 
       <div className="flex items-end justify-between gap-3">
         <div>
-          <label className="block text-xs font-semibold text-gray-700 mb-1">{t.points}</label>
+          <label className="block text-xs font-semibold text-gray-700 mb-1">{type === "essay" ? t.essayPoints : t.points}</label>
           <input
             type="number"
             min={0.5}
@@ -462,7 +473,7 @@ export default function AssignmentQuestionsEditor({ questions, onChange }) {
                     {t.types[q.type]} · {t.points} {q.points}
                   </p>
                   <ul className="mt-1.5 space-y-0.5">
-                    {q.options.map((o, i) => (
+                    {q.type !== "essay" && q.options.map((o, i) => (
                       <li key={i} className={`text-xs flex items-center gap-1.5 ${o.isCorrect ? "text-green-700 font-semibold" : "text-gray-500"}`}>
                         {o.isCorrect ? <CheckCircle2 size={12} /> : <Circle size={12} className="text-gray-300" />} {o.text}
                       </li>

@@ -11,6 +11,9 @@
 //     (مقياس maxScore) والتسليم بيبقى "graded" فورًا.
 //   - allowManualSubmission=true: درجة الأسئلة بتظهر فورًا، لكن الدرجة النهائية
 //     لسه بتاعة المدرّس (التسليم اليدوي بيتصحّح زي الأول، ومش بنلمس تصحيحه).
+//   - 🆕 أسئلة مقالية (essay): الطالب بيبعت textAnswer، والسيرفر بيخزّنه بس (مش بيصحّحه).
+//     لو فيه مقالي مستني تصحيح → الدرجة النهائية مبتتحسبش تلقائي حتى لو allowManualSubmission=false،
+//     والتسليم بيفضل "submitted"/"late" لحد ما المدرّس يصحّح المقالي (راجع submissions/[submissionId]/essay).
 //   نفس قيود التسليم العادي: واجب منشور، وصول فعلي للكورس، ميعاد التسليم.
 
 import mongoose from "mongoose";
@@ -75,7 +78,9 @@ export async function POST(request, { params }) {
     const graded = gradeAssignmentQuestions(questions, body?.answers);
     const quiz = { ...graded, submittedAt: now };
 
-    const autoFinal = assignment.allowManualSubmission === false;
+    const questionsOnly = assignment.allowManualSubmission === false;
+    // 🆕 لو فيه مقالي مستني تصحيح، الدرجة النهائية لازم تستنى المدرّس
+    const autoFinal = questionsOnly && !graded.pendingReview;
     const finalScore = autoFinal ? scaleToMaxScore(graded.earnedPoints, graded.totalPoints, assignment.maxScore) : null;
 
     const Submission = getSubmissionModel();
@@ -91,11 +96,24 @@ export async function POST(request, { params }) {
             gradedAt: now,
           },
         }
-      : {
-          // مش بنلمس تسليم الطالب اليدوي ولا تصحيح المدرّس لو موجودين
-          $set: { quiz },
-          $setOnInsert: { submittedAt: now, status: isLate ? "late" : "submitted" },
-        };
+      : questionsOnly
+        ? {
+            // 🆕 أسئلة بس + مقالي مستني تصحيح: التسليم بيتسجّل ومستني المدرّس
+            $set: {
+              quiz,
+              submittedAt: now,
+              status: isLate ? "late" : "submitted",
+              score: null,
+              feedback: null,
+              gradedBy: null,
+              gradedAt: null,
+            },
+          }
+        : {
+            // مش بنلمس تسليم الطالب اليدوي ولا تصحيح المدرّس لو موجودين
+            $set: { quiz },
+            $setOnInsert: { submittedAt: now, status: isLate ? "late" : "submitted" },
+          };
 
     let saved;
     try {
@@ -125,6 +143,7 @@ export async function POST(request, { params }) {
     return jsonResponse(
       {
         autoGraded: autoFinal,
+        pendingReview: graded.pendingReview,
         maxScore: assignment.maxScore,
         score: saved.score,
         status: saved.status,

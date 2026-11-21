@@ -96,6 +96,13 @@ const TEMPLATES = {
     es: (p) => ({ title: p.assignmentTitle, message: `${p.score}/${p.maxScore}` }),
   },
 
+  // ── 🆕 تم تصحيح الأسئلة المقالية في واجب (للطالب) — الدرجة النهائية لسه بتاعة المدرّس
+  assignment_essay_graded: {
+    ar: (p) => ({ title: p.assignmentTitle, message: `تم تصحيح إجاباتك المقالية — ${p.scorePercent}%` }),
+    en: (p) => ({ title: p.assignmentTitle, message: `Your essay answers were graded — ${p.scorePercent}%` }),
+    es: (p) => ({ title: p.assignmentTitle, message: `Tus respuestas de ensayo fueron calificadas — ${p.scorePercent}%` }),
+  },
+
   // ── 🆕 رسالة جديدة في محادثة كويز/واجب (بين الطالب والمدرّس/الموديريتر)
   thread_message: {
     ar: (p) => ({ title: `${p.senderName || "رسالة جديدة"} — ${p.itemTitle}`, message: p.body }),

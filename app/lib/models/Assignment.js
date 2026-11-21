@@ -10,7 +10,8 @@ import { getOrCreateModel, USER_MODEL_NAME } from "./_helpers";
 // ما الطالب يبعت إجاباته (نفس منطق الكويزات). مُضمّنة (embedded) في الواجب لأن
 // عددها محدود ومرتبطة بالواجب بالكامل. 🔒 isCorrect ميتبعتش للطالب قبل التسليم.
 const assignmentQuestionSchema = new mongoose.Schema({
-  type: { type: String, enum: ["multiple_choice", "true_false"], required: true },
+  // 🆕 essay = مقالي: الطالب بيكتب نص والمدرّس بيصححه يدوي (من غير خيارات)
+  type: { type: String, enum: ["multiple_choice", "true_false", "essay"], required: true },
   text: { type: String, required: true },
   options: [
     {
@@ -87,11 +88,18 @@ const submissionSchema = new mongoose.Schema(
               selectedOptionIndex: { type: Number, default: null },
               isCorrect: { type: Boolean, required: true },
               pointsEarned: { type: Number, required: true, default: 0 },
+              // 🆕 المقالي: نص الإجابة + حالة التصحيح اليدوي + ملاحظة المدرّس
+              textAnswer: { type: String, default: null, maxlength: 20000 },
+              needsManualGrading: { type: Boolean, default: false },
+              manuallyGraded: { type: Boolean, default: false },
+              feedback: { type: String, default: null, maxlength: 5000 },
             },
           ],
           earnedPoints: { type: Number, required: true },
           totalPoints: { type: Number, required: true },
           scorePercent: { type: Number, required: true },
+          // 🆕 true = فيه إجابات مقالية لسه المدرّس ما صحّحهاش (الدرجة مؤقتة)
+          pendingReview: { type: Boolean, default: false },
           submittedAt: { type: Date, default: Date.now },
         },
         { _id: false }

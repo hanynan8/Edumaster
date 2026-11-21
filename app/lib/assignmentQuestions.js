@@ -10,9 +10,16 @@
 // يطلع بنفس القيود سواء اتضاف يدوي أو من PDF.
 
 import mongoose from "mongoose";
-import { validateOptionsLikeForm, normalizeOptions, normalizePoints } from "@/app/lib/quizQuestionHelpers";
+import {
+  validateOptionsLikeForm,
+  normalizeOptions,
+  normalizePoints,
+  MAX_ESSAY_ANSWER_LENGTH,
+} from "@/app/lib/quizQuestionHelpers";
 
-export const ASSIGNMENT_QUESTION_TYPES = ["multiple_choice", "true_false"];
+// 🆕 essay = سؤال مقالي: الطالب بيكتب إجابته نص في نفس الصفحة، والمدرّس بيصحّحه يدوي
+// ويدّيه درجة (0..points). باقي الأنواع بتتصحح تلقائي.
+export const ASSIGNMENT_QUESTION_TYPES = ["multiple_choice", "true_false", "essay"];
 export const MAX_ASSIGNMENT_QUESTIONS = 100;
 
 /**
@@ -33,7 +40,8 @@ export function sanitizeAssignmentQuestions(raw) {
     const text = String(q?.text || "").trim();
     if (!text) return { ok: false, error: "missing_text", index };
 
-    const options = normalizeOptions(q?.options);
+    // essay → من غير خيارات خالص (تصحيح يدوي)
+    const options = type === "essay" ? [] : normalizeOptions(q?.options);
     const optionsError = validateOptionsLikeForm(type, options);
     if (optionsError) return { ok: false, error: optionsError, index };
 
@@ -53,15 +61,21 @@ export function serializeAssignmentQuestions(questions, { revealAnswers = false 
     type: q.type,
     text: q.text,
     points: q.points,
-    options: (q.options || []).map((o, index) =>
-      revealAnswers ? { index, text: o.text, isCorrect: Boolean(o.isCorrect) } : { index, text: o.text }
-    ),
+    options:
+      q.type === "essay"
+        ? []
+        : (q.options || []).map((o, index) =>
+            revealAnswers ? { index, text: o.text, isCorrect: Boolean(o.isCorrect) } : { index, text: o.text }
+          ),
   }));
 }
 
 /**
- * تصحيح تلقائي. submittedAnswers = [{ question, selectedOptionIndex }].
+ * تصحيح تلقائي للاختيار/صح-غلط + تجميع إجابات المقالي لحد ما المدرّس يصححها.
+ * submittedAnswers = [{ question, selectedOptionIndex?, textAnswer? }].
  * سؤال متسيّب فاضي = غلط (selectedOptionIndex: null).
+ * المقالي: بيتخزّن النص و needsManualGrading=true (لو الطالب كتب حاجة)، والدرجة 0 مؤقتًا.
+ * مقالي فاضي = صفر على طول ومفيش حاجة تستنى المراجعة.
  */
 export function gradeAssignmentQuestions(questions, submittedAnswers) {
   const byQuestion = new Map(
@@ -72,9 +86,29 @@ export function gradeAssignmentQuestions(questions, submittedAnswers) {
 
   let totalPoints = 0;
   let earnedPoints = 0;
+  let pendingReview = false;
   const answers = (questions || []).map((q) => {
     totalPoints += q.points;
-    const raw = byQuestion.get(String(q._id))?.selectedOptionIndex;
+    const submitted = byQuestion.get(String(q._id));
+
+    if (q.type === "essay") {
+      const rawText = typeof submitted?.textAnswer === "string" ? submitted.textAnswer.trim() : "";
+      const textAnswer = rawText ? rawText.slice(0, MAX_ESSAY_ANSWER_LENGTH) : null;
+      const needsManualGrading = Boolean(textAnswer);
+      if (needsManualGrading) pendingReview = true;
+      return {
+        question: q._id,
+        selectedOptionIndex: null,
+        textAnswer,
+        needsManualGrading,
+        manuallyGraded: false,
+        feedback: null,
+        isCorrect: false,
+        pointsEarned: 0,
+      };
+    }
+
+    const raw = submitted?.selectedOptionIndex;
     const selectedOptionIndex = Number.isInteger(raw) && raw >= 0 && raw < q.options.length ? raw : null;
     const isCorrect = selectedOptionIndex !== null && Boolean(q.options[selectedOptionIndex]?.isCorrect);
     const pointsEarned = isCorrect ? q.points : 0;
@@ -83,7 +117,40 @@ export function gradeAssignmentQuestions(questions, submittedAnswers) {
   });
 
   const scorePercent = totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * 100) : 0;
-  return { answers, earnedPoints, totalPoints, scorePercent };
+  return { answers, earnedPoints, totalPoints, scorePercent, pendingReview };
+}
+
+/**
+ * 🆕 تطبيق درجات المدرّس على الأسئلة المقالية ثم إعادة حساب مجموع النقاط.
+ * grades = [{ question, points, feedback? }] — بس للأسئلة المقالية، والدرجة بين 0 و q.points.
+ * بتعدّل quiz.answers في مكانها (الـ caller هو اللي بيحفظ).
+ * @returns {{ ok: true, quiz: object } | { ok: false, error: string, question?: string, max?: number }}
+ */
+export function applyEssayGrades(questions, quiz, grades) {
+  if (!quiz || !Array.isArray(quiz.answers)) return { ok: false, error: "no_quiz" };
+  if (!Array.isArray(grades) || grades.length === 0) return { ok: false, error: "no_grades" };
+
+  const questionById = new Map((questions || []).map((q) => [String(q._id), q]));
+
+  for (const g of grades) {
+    const q = questionById.get(String(g?.question));
+    const answer = quiz.answers.find((a) => String(a.question) === String(g?.question));
+    if (!q || !answer || q.type !== "essay") return { ok: false, error: "invalid_question" };
+    const points = Number(g.points);
+    if (!Number.isFinite(points) || points < 0 || points > q.points) {
+      return { ok: false, error: "invalid_points", question: String(q._id), max: q.points };
+    }
+    answer.pointsEarned = points;
+    answer.isCorrect = points >= q.points;
+    answer.needsManualGrading = false;
+    answer.manuallyGraded = true;
+    if (g.feedback !== undefined) answer.feedback = String(g.feedback || "").trim().slice(0, 5000) || null;
+  }
+
+  quiz.earnedPoints = quiz.answers.reduce((sum, a) => sum + (a.pointsEarned || 0), 0);
+  quiz.scorePercent = quiz.totalPoints > 0 ? Math.round((quiz.earnedPoints / quiz.totalPoints) * 100) : 0;
+  quiz.pendingReview = quiz.answers.some((a) => a.needsManualGrading);
+  return { ok: true, quiz };
 }
 
 /** تحويل درجة الأسئلة لمقياس الدرجة الكاملة للواجب (maxScore)، بكسرين عشريين. */
@@ -99,12 +166,17 @@ export function serializeQuizResult(quiz) {
     earnedPoints: quiz.earnedPoints,
     totalPoints: quiz.totalPoints,
     scorePercent: quiz.scorePercent,
+    pendingReview: Boolean(quiz.pendingReview),
     submittedAt: quiz.submittedAt,
     answers: (quiz.answers || []).map((a) => ({
       question: a.question.toString(),
       selectedOptionIndex: a.selectedOptionIndex ?? null,
       isCorrect: a.isCorrect,
       pointsEarned: a.pointsEarned,
+      textAnswer: a.textAnswer ?? null,
+      needsManualGrading: Boolean(a.needsManualGrading),
+      manuallyGraded: Boolean(a.manuallyGraded),
+      feedback: a.feedback ?? null,
     })),
   };
 }
@@ -116,5 +188,30 @@ export function summarizeQuizResult(quiz) {
     earnedPoints: quiz.earnedPoints,
     totalPoints: quiz.totalPoints,
     scorePercent: quiz.scorePercent,
+    pendingReview: Boolean(quiz.pendingReview),
   };
+}
+
+/**
+ * 🆕 إجابات المقالي لتسليم واحد (للمدرّس): كل سؤال مقالي + نص الطالب + درجته/ملاحظته.
+ * بترجع [] لو الواجب مفيهوش مقالي.
+ */
+export function serializeEssayReviews(questions, quiz) {
+  const answerByQ = new Map((quiz?.answers || []).map((a) => [String(a.question), a]));
+  return (questions || [])
+    .filter((q) => q.type === "essay")
+    .map((q) => {
+      const a = answerByQ.get(String(q._id));
+      return {
+        question: q._id.toString(),
+        text: q.text,
+        maxPoints: q.points,
+        answered: Boolean(a),
+        textAnswer: a?.textAnswer ?? null,
+        pointsEarned: a?.pointsEarned ?? 0,
+        needsManualGrading: Boolean(a?.needsManualGrading),
+        manuallyGraded: Boolean(a?.manuallyGraded),
+        feedback: a?.feedback ?? null,
+      };
+    });
 }

@@ -7,7 +7,7 @@
 
 import { useEffect, useState, use as usePromise } from "react";
 import Link from "next/link";
-import { ArrowRight, ArrowLeft, ListChecks, Loader, CheckCircle2, Clock, MessageSquare } from "lucide-react";
+import { ArrowRight, ArrowLeft, ListChecks, Loader, CheckCircle2, Clock, MessageSquare, PenLine } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import AssignmentMedia from "@/app/components/AssignmentMedia";
 import FileViewer from "@/app/components/FileViewer";
@@ -28,6 +28,15 @@ const STRINGS = {
     submittedAt: "تم التسليم في",
     viewSubmittedFile: "الملف المُسلَّم",
     quizScore: "درجة الأسئلة (تصحيح تلقائي)",
+    essaySection: "الأسئلة المقالية",
+    essayPending: "بانتظار تصحيحك",
+    essayNoAnswer: "لم يجب الطالب عن هذا السؤال (صفر)",
+    essayPoints: (max) => `الدرجة من ${max}`,
+    essayFeedback: "ملاحظة للطالب (اختياري)",
+    saveEssay: "حفظ درجات المقالي",
+    essayInvalid: (max) => `درجة السؤال المقالي يجب أن تكون بين 0 و ${max}`,
+    essaySaveError: "حدث خطأ أثناء حفظ درجات المقالي",
+    essayFinalized: "تم حساب الدرجة النهائية للواجب تلقائيًا",
     feedbackPlaceholder: "ملاحظات للطالب (اختياري)",
     update: "تحديث",
     grade: "تصحيح",
@@ -46,6 +55,15 @@ const STRINGS = {
     submittedAt: "Submitted on",
     viewSubmittedFile: "Submitted file",
     quizScore: "Questions score (auto-graded)",
+    essaySection: "Essay questions",
+    essayPending: "Waiting for your grading",
+    essayNoAnswer: "The student didn't answer this question (zero)",
+    essayPoints: (max) => `Points out of ${max}`,
+    essayFeedback: "Feedback for the student (optional)",
+    saveEssay: "Save essay grades",
+    essayInvalid: (max) => `Essay points must be between 0 and ${max}`,
+    essaySaveError: "Something went wrong while saving the essay grades",
+    essayFinalized: "The final assignment grade was calculated automatically",
     feedbackPlaceholder: "Feedback for the student (optional)",
     update: "Update",
     grade: "Grade",
@@ -93,6 +111,8 @@ export default function AssignmentSubmissionsPage({ params }) {
   const [error, setError] = useState("");
   const [drafts, setDrafts] = useState({}); // submissionId -> { score, feedback }
   const [savingId, setSavingId] = useState(null);
+  const [essayDrafts, setEssayDrafts] = useState({}); // `${submissionId}:${questionId}` -> { points, feedback }
+  const [savingEssayId, setSavingEssayId] = useState(null);
 
   async function load() {
     try {
@@ -103,6 +123,16 @@ export default function AssignmentSubmissionsPage({ params }) {
       setDrafts(
         Object.fromEntries(
           json.submissions.map((s) => [s.id, { score: s.score ?? "", feedback: s.feedback ?? "" }])
+        )
+      );
+      setEssayDrafts(
+        Object.fromEntries(
+          json.submissions.flatMap((s) =>
+            (s.essays || []).map((e) => [
+              `${s.id}:${e.question}`,
+              { points: e.manuallyGraded ? e.pointsEarned : "", feedback: e.feedback ?? "" },
+            ])
+          )
         )
       );
     } catch {
@@ -117,6 +147,59 @@ export default function AssignmentSubmissionsPage({ params }) {
 
   function updateDraft(id, field, value) {
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], [field]: value } }));
+  }
+
+  function updateEssayDraft(key, field, value) {
+    setEssayDrafts((prev) => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
+  }
+
+  // 🆕 حفظ درجات الأسئلة المقالية لتسليم واحد (بس الأسئلة اللي فيها إجابة مكتوبة)
+  async function handleSaveEssays(submission) {
+    const grades = [];
+    for (const e of submission.essays) {
+      if (!e.textAnswer) continue;
+      const draft = essayDrafts[`${submission.id}:${e.question}`] || {};
+      if (draft.points === "" || draft.points === undefined) continue; // لسه ما اتصحّحش
+      const points = Number(draft.points);
+      if (!Number.isFinite(points) || points < 0 || points > e.maxPoints) {
+        alert(t.essayInvalid(e.maxPoints));
+        return;
+      }
+      grades.push({ question: e.question, points, feedback: draft.feedback || "" });
+    }
+    if (grades.length === 0) return;
+
+    setSavingEssayId(submission.id);
+    try {
+      const res = await fetch(`/api/assignments/${assignmentId}/submissions/${submission.id}/essay`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ grades }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error);
+      setData((prev) => ({
+        ...prev,
+        submissions: prev.submissions.map((x) =>
+          x.id === submission.id
+            ? {
+                ...x,
+                essays: json.essays,
+                quiz: { earnedPoints: json.quiz.earnedPoints, totalPoints: json.quiz.totalPoints, scorePercent: json.quiz.scorePercent, pendingReview: json.quiz.pendingReview },
+                status: json.status,
+                score: json.score,
+              }
+            : x
+        ),
+      }));
+      if (json.finalized) {
+        setDrafts((prev) => ({ ...prev, [submission.id]: { ...prev[submission.id], score: json.score ?? "" } }));
+      }
+    } catch {
+      alert(t.essaySaveError);
+    } finally {
+      setSavingEssayId(null);
+    }
   }
 
   async function handleGrade(submissionId) {
@@ -193,6 +276,67 @@ export default function AssignmentSubmissionsPage({ params }) {
                 {s.quiz && (
                   <div className="inline-flex items-center gap-2 text-sm font-semibold text-[#003A91] bg-[#EBEFF6] rounded-xl px-3 py-2 mb-3">
                     <ListChecks size={15} /> {t.quizScore}: {s.quiz.earnedPoints} / {s.quiz.totalPoints} ({s.quiz.scorePercent}%)
+                  </div>
+                )}
+                {/* 🆕 الأسئلة المقالية: إجابة الطالب النصية + درجة وملاحظة لكل سؤال */}
+                {(s.essays || []).length > 0 && (
+                  <div className="border border-gray-100 rounded-xl p-4 mb-3 space-y-4">
+                    <p className="text-sm font-semibold text-gray-700 flex items-center gap-2">
+                      <PenLine size={15} /> {t.essaySection}
+                      {s.quiz?.pendingReview && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-600">{t.essayPending}</span>
+                      )}
+                    </p>
+                    {s.essays.map((e, ei) => {
+                      const key = `${s.id}:${e.question}`;
+                      const draft = essayDrafts[key] || { points: "", feedback: "" };
+                      return (
+                        <div key={e.question} className="space-y-2">
+                          <p className="text-sm font-semibold text-gray-800 whitespace-pre-line break-words">
+                            {ei + 1}. {e.text}
+                          </p>
+                          {e.textAnswer ? (
+                            <>
+                              <div className="bg-gray-50 rounded-lg px-3 py-2.5 text-sm text-gray-700 whitespace-pre-line break-words">
+                                {e.textAnswer}
+                              </div>
+                              <div className="grid sm:grid-cols-[140px_1fr] gap-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={e.maxPoints}
+                                  step={0.5}
+                                  placeholder={t.essayPoints(e.maxPoints)}
+                                  className="border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#5279B4]"
+                                  value={draft.points}
+                                  onChange={(ev) => updateEssayDraft(key, "points", ev.target.value)}
+                                />
+                                <input
+                                  type="text"
+                                  placeholder={t.essayFeedback}
+                                  className="border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#5279B4]"
+                                  value={draft.feedback}
+                                  onChange={(ev) => updateEssayDraft(key, "feedback", ev.target.value)}
+                                />
+                              </div>
+                            </>
+                          ) : (
+                            <p className="text-xs text-amber-600">{t.essayNoAnswer}</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {s.essays.some((e) => e.textAnswer) && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveEssays(s)}
+                        disabled={savingEssayId === s.id}
+                        className="flex items-center justify-center gap-1.5 bg-[#003A91] text-white text-sm font-semibold px-4 py-2 rounded-xl hover:bg-[#002E74] disabled:opacity-60"
+                      >
+                        {savingEssayId === s.id ? <Loader size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                        {t.saveEssay}
+                      </button>
+                    )}
                   </div>
                 )}
                 {/* 🆕 عرض ملف التسليم داخل المنصة بدون تحميل */}

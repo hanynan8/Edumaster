@@ -2,14 +2,16 @@
 
 // app/components/AssignmentQuiz.jsx
 //
-// 🆕 أسئلة الواجب التفاعلية عند الطالب (اختيار من متعدد / صح وغلط):
+// 🆕 أسئلة الواجب التفاعلية عند الطالب (اختيار من متعدد / صح وغلط / 🆕 مقالي):
+//   - المقالي: الطالب بيكتب إجابته نص في نفس الصفحة (textarea) والمدرّس بيصحّحها يدوي؛
+//     بعد التسليم بتظهر "بانتظار التصحيح" وبعدها الدرجة + ملاحظة المدرّس.
 //   - قبل الحل: أسئلة بدون الإجابة الصح (السيرفر مبيبعتهاش) + زرار "تصحيح".
 //   - بعد الحل: الدرجة فورًا + مراجعة كل سؤال (إجابتك / الإجابة الصحيحة).
 // التصحيح كله سيرفر-سايد (POST /api/assignments/[id]/answers) — الطالب بيبعت
 // اختياراته بس. محاولة واحدة لكل واجب.
 
 import { useState } from "react";
-import { CheckCircle2, XCircle, Loader, ListChecks, Lock } from "lucide-react";
+import { CheckCircle2, XCircle, Loader, ListChecks, Lock, Clock, PenLine } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 
 const STRINGS = {
@@ -26,6 +28,13 @@ const STRINGS = {
     yourAnswer: "إجابتك",
     correctAnswer: "الإجابة الصحيحة",
     notAnswered: "لم تجب عن هذا السؤال",
+    essayLabel: "سؤال مقالي",
+    essayPlaceholder: "اكتب إجابتك هنا (يمكنك كتابة نص طويل)...",
+    essayYourAnswer: "إجابتك",
+    essayPending: "بانتظار تصحيح المدرّس",
+    essayGraded: "تم التصحيح",
+    teacherFeedback: "ملاحظة المدرّس",
+    pendingEssays: "درجتك المؤقتة تشمل الأسئلة التلقائية فقط. ستُضاف درجة الأسئلة المقالية بعد أن يصحّحها المدرّس.",
     points: (e, t) => `${e} / ${t}`,
     deadlinePassed: "انتهى موعد التسليم ولا يُسمح بالتسليم المتأخر لهذا الواجب",
     alreadyAnswered: "لقد أجبت عن هذه الأسئلة من قبل",
@@ -44,6 +53,13 @@ const STRINGS = {
     yourAnswer: "Your answer",
     correctAnswer: "Correct answer",
     notAnswered: "You didn't answer this question",
+    essayLabel: "Essay question",
+    essayPlaceholder: "Write your answer here (long text is fine)...",
+    essayYourAnswer: "Your answer",
+    essayPending: "Waiting for the teacher to grade",
+    essayGraded: "Graded",
+    teacherFeedback: "Teacher's feedback",
+    pendingEssays: "Your provisional score covers the auto-graded questions only. The essay questions' score will be added after the teacher grades them.",
     points: (e, t) => `${e} / ${t}`,
     deadlinePassed: "The deadline has passed and late submission isn't allowed for this assignment",
     alreadyAnswered: "You've already answered these questions",
@@ -64,10 +80,13 @@ export default function AssignmentQuiz({
   const { language } = useLanguage();
   const t = STRINGS[language] || STRINGS.en;
   const [selected, setSelected] = useState({}); // questionId -> option index
+  const [essayText, setEssayText] = useState({}); // questionId -> نص الإجابة المقالية
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const answeredCount = Object.keys(selected).length;
+  const answeredCount = questions.filter((q) =>
+    q.type === "essay" ? Boolean((essayText[q.id] || "").trim()) : selected[q.id] !== undefined
+  ).length;
   const reviewByQuestion = new Map((quizResult?.answers || []).map((a) => [a.question, a]));
 
   async function handleSubmit() {
@@ -80,7 +99,11 @@ export default function AssignmentQuiz({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          answers: questions.map((q) => ({ question: q.id, selectedOptionIndex: selected[q.id] ?? null })),
+          answers: questions.map((q) =>
+            q.type === "essay"
+              ? { question: q.id, textAnswer: (essayText[q.id] || "").trim() }
+              : { question: q.id, selectedOptionIndex: selected[q.id] ?? null }
+          ),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -119,12 +142,55 @@ export default function AssignmentQuiz({
             </p>
           )}
         </div>
+        {quizResult.pendingReview && <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{t.pendingEssays}</p>}
         {!autoFinal && <p className="text-xs text-gray-500">{t.pendingFinal}</p>}
 
         <ol className="space-y-4">
           {questions.map((q, qi) => {
             const review = reviewByQuestion.get(q.id);
             const chosen = review?.selectedOptionIndex ?? null;
+
+            // 🆕 سؤال مقالي: إجابة الطالب + حالة التصحيح + ملاحظة المدرّس
+            if (q.type === "essay") {
+              const pending = Boolean(review?.needsManualGrading);
+              const graded = Boolean(review?.manuallyGraded);
+              return (
+                <li key={q.id} className="border border-gray-100 rounded-xl p-4">
+                  <div className="flex items-start gap-2 mb-3">
+                    {pending ? (
+                      <Clock size={18} className="text-amber-500 shrink-0 mt-0.5" />
+                    ) : graded ? (
+                      <CheckCircle2 size={18} className="text-green-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
+                    )}
+                    <p className="text-sm font-semibold text-gray-800 whitespace-pre-line break-words flex-1">
+                      {qi + 1}. {q.text}
+                    </p>
+                    <span className="text-xs font-bold text-gray-400 shrink-0">
+                      {pending ? `? / ${q.points}` : t.points(review?.pointsEarned ?? 0, q.points)}
+                    </span>
+                  </div>
+                  {review?.textAnswer ? (
+                    <div className="bg-gray-50 rounded-lg px-3 py-2.5">
+                      <p className="text-[11px] font-bold text-gray-400 mb-1">{t.essayYourAnswer}</p>
+                      <p className="text-sm text-gray-700 whitespace-pre-line break-words">{review.textAnswer}</p>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-amber-600">{t.notAnswered}</p>
+                  )}
+                  {pending && <p className="text-xs font-semibold text-amber-600 mt-2">{t.essayPending}</p>}
+                  {graded && <p className="text-xs font-semibold text-green-700 mt-2">{t.essayGraded}</p>}
+                  {review?.feedback && (
+                    <div className="mt-2 bg-[#EBEFF6] rounded-lg px-3 py-2.5">
+                      <p className="text-[11px] font-bold text-[#003A91]/70 mb-1">{t.teacherFeedback}</p>
+                      <p className="text-sm text-[#002E74] whitespace-pre-line break-words">{review.feedback}</p>
+                    </div>
+                  )}
+                </li>
+              );
+            }
+
             return (
               <li key={q.id} className="border border-gray-100 rounded-xl p-4">
                 <div className="flex items-start gap-2 mb-3">
@@ -196,6 +262,22 @@ export default function AssignmentQuiz({
               {qi + 1}. {q.text}
               <span className="text-xs font-normal text-gray-400 ms-2">({q.points})</span>
             </p>
+            {q.type === "essay" ? (
+              <div>
+                <p className="text-[11px] font-semibold text-[#003A91] flex items-center gap-1 mb-1.5">
+                  <PenLine size={12} /> {t.essayLabel}
+                </p>
+                <textarea
+                  rows={6}
+                  maxLength={20000}
+                  aria-label={q.text}
+                  className="w-full border border-gray-300 rounded-xl px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#5279B4] resize-y"
+                  placeholder={t.essayPlaceholder}
+                  value={essayText[q.id] || ""}
+                  onChange={(e) => setEssayText((p) => ({ ...p, [q.id]: e.target.value }))}
+                />
+              </div>
+            ) : (
             <div role="radiogroup" aria-label={q.text} className="space-y-1.5">
               {q.options.map((o) => {
                 const checked = selected[q.id] === o.index;
@@ -218,6 +300,7 @@ export default function AssignmentQuiz({
                 );
               })}
             </div>
+            )}
           </li>
         ))}
       </ol>

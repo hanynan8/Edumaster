@@ -22,7 +22,7 @@ import { requireSession, canGradeCourse } from "@/app/lib/rbac";
 import { getCourseAccessForUser } from "@/app/lib/access";
 import { enforceRateLimit } from "@/app/lib/rateLimit";
 import { sanitizeAssignmentMedia, resolveAssignmentMedia } from "@/app/lib/assignmentMedia";
-import { summarizeQuizResult } from "@/app/lib/assignmentQuestions";
+import { summarizeQuizResult, serializeEssayReviews } from "@/app/lib/assignmentQuestions";
 import { resolveSecureStoredUrl } from "@/app/lib/bunny";
 
 function jsonResponse(data, status = 200) {
@@ -32,7 +32,7 @@ function jsonResponse(data, status = 200) {
   });
 }
 
-function serializeSubmissionForTeacher(s, studentById) {
+function serializeSubmissionForTeacher(s, studentById, questions = []) {
   const student = studentById[s.student.toString()];
   return {
     id: s._id.toString(),
@@ -49,6 +49,7 @@ function serializeSubmissionForTeacher(s, studentById) {
     submittedAt: s.submittedAt,
     gradedAt: s.gradedAt,
     quiz: summarizeQuizResult(s.quiz), // 🆕 درجة الأسئلة التفاعلية (لو الواجب فيه أسئلة)
+    essays: s.quiz ? serializeEssayReviews(questions, s.quiz) : [], // 🆕 إجابات المقالي للتصحيح
     messagesCount: (s.messages || []).length, // 🆕 عدد رسائل المحادثة
   };
 }
@@ -89,7 +90,7 @@ export async function GET(request, { params }) {
       courseTitle: course.title,
       maxScore: assignment.maxScore,
       hasQuestions: (assignment.questions || []).length > 0,
-      submissions: submissions.map((s) => serializeSubmissionForTeacher(s, studentById)),
+      submissions: submissions.map((s) => serializeSubmissionForTeacher(s, studentById, assignment.questions || [])),
     });
   } catch (err) {
     console.error("[/api/assignments/[id]/submissions] GET error:", err);

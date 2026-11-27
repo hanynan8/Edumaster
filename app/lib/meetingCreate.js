@@ -74,11 +74,12 @@ export function isInPast(date, now = Date.now()) {
  * بيدوّر على أي محاضرة تانية لنفس المدرس بتتقاطع مع واحدة من الفترات المطلوبة.
  * @param {object} params
  * @param {string} params.teacherId
+ * @param {string|null} [params.courseId] - التعارض بيتفحص جوه نفس الكورس بس
  * @param {{start: Date, durationMinutes: number}[]} params.slots - الفترات الجديدة/المعدّلة
  * @param {string[]} [params.excludeIds] - محاضرات مستبعدة (اللي بتتعدّل نفسها)
  * @returns {Promise<{title:string, scheduledAt:Date}|null>} أول تعارض، أو null
  */
-export async function findTeacherConflict({ teacherId, slots, excludeIds = [] }) {
+export async function findTeacherConflict({ teacherId, courseId, slots, excludeIds = [] }) {
   if (!slots || slots.length === 0) return null;
   const starts = slots.map((s) => s.start.getTime());
   const ends = slots.map((s) => s.start.getTime() + s.durationMinutes * 60_000);
@@ -87,6 +88,9 @@ export async function findTeacherConflict({ teacherId, slots, excludeIds = [] })
 
   const Meeting = getMeetingModel();
   const query = { teacher: teacherId, scheduledAt: { $gte: windowStart, $lt: windowEnd } };
+  // 🎯 التعارض جوه نفس الكورس بس — كورسين مختلفين مايتعارضوش مع بعض.
+  // (courseId = null يعني جلسة عامة بدون كورس → بتتقارن بالجلسات العامة بس.)
+  if (courseId !== undefined) query.course = courseId || null;
   if (excludeIds.length > 0) query._id = { $nin: excludeIds };
   const existing = await Meeting.find(query, "title scheduledAt durationMinutes").lean();
 
@@ -178,6 +182,7 @@ export async function createMeetingOrSeries({ teacherId, courseId = null, body }
   // ⚔️ تعارض مواعيد المدرس (قبل ما ننشئ أي غرفة Daily — عشان مانسيبش غرف معلّقة).
   const conflict = await findTeacherConflict({
     teacherId,
+    courseId,
     slots: dates.map((start) => ({ start, durationMinutes })),
   });
   if (conflict) return fail(409, { error: "schedule_conflict", conflict });

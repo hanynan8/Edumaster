@@ -177,6 +177,7 @@ export async function PUT(request, { params }) {
     if (changedSlots.length > 0) {
       const conflict = await findTeacherConflict({
         teacherId: meeting.teacher,
+        courseId: meeting.course || null,
         slots: changedSlots,
         excludeIds: targets.map((t) => t._id),
       });

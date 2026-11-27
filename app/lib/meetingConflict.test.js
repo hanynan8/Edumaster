@@ -68,3 +68,17 @@ describe("isInPast", () => {
   it("أكتر من الهامش = ماضي", () => expect(isInPast(new Date(now - PAST_GRACE_MS - 1000), now)).toBe(true));
   it("المستقبل مش ماضي", () => expect(isInPast(new Date(now + 60 * MIN), now)).toBe(false));
 });
+
+describe("findTeacherConflict — نطاق الكورس", () => {
+  it("بيفحص جوه نفس الكورس بس", async () => {
+    mockFind.mockReturnValue(leanReturn([]));
+    await findTeacherConflict({ teacherId: "t1", courseId: "c1", slots: [{ start: base, durationMinutes: 60 }] });
+    expect(mockFind.mock.calls.at(-1)[0].course).toBe("c1");
+  });
+
+  it("الجلسة العامة (من غير كورس) بتتقارن بالجلسات العامة بس", async () => {
+    mockFind.mockReturnValue(leanReturn([]));
+    await findTeacherConflict({ teacherId: "t1", courseId: null, slots: [{ start: base, durationMinutes: 60 }] });
+    expect(mockFind.mock.calls.at(-1)[0].course).toBeNull();
+  });
+});
